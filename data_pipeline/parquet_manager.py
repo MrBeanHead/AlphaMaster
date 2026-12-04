@@ -112,6 +112,16 @@ def parse_parquet_filename(path: str | Path) -> tuple[str, str]:
     return symbol, timeframe
 
 
+def _datetime_to_unix_seconds(time: pd.Series) -> pd.Series:
+    """Convert Parquet datetime columns to Unix seconds, preserving the UTC instant."""
+    if not pd.api.types.is_datetime64_any_dtype(time):
+        return time
+    if time.hasnans:
+        raise ValueError("Parquet time 列包含空时间戳")
+    seconds = pd.DatetimeIndex(time).as_unit("s").asi8
+    return pd.Series(seconds, index=time.index, name=time.name)
+
+
 def inspect_parquet_file(path: str | Path) -> dict[str, Any]:
     p = Path(path)
     if not p.exists():
@@ -131,8 +141,9 @@ def inspect_parquet_file(path: str | Path) -> dict[str, Any]:
     years = None
     if "time" in df.columns and len(df) > 1:
         try:
-            t_min = float(df["time"].min())
-            t_max = float(df["time"].max())
+            time = _datetime_to_unix_seconds(df["time"])
+            t_min = float(time.min())
+            t_max = float(time.max())
             if t_max > t_min and t_max > 1_000_000_000:  # 合法的 Unix 时间戳
                 span_seconds = t_max - t_min
                 years = round(span_seconds / (365.25 * 24 * 3600), 2)
@@ -189,6 +200,7 @@ class ParquetDataManager:
 
         sub = sub.sort_values("time")
         sub = sub[~sub["time"].duplicated(keep="last")]
+        time = _datetime_to_unix_seconds(sub["time"])
 
         rows = {field: sub[field].values for field in ["open", "high", "low", "close", "volume"]}
         import numpy as np
@@ -198,7 +210,7 @@ class ParquetDataManager:
             for field in ["open", "high", "low", "close", "volume"]
         }
         raw["time"] = torch.tensor(
-            np.array([sub["time"].values.astype("int64")]),
+            np.array([time.to_numpy(dtype="int64")]),
             dtype=torch.int64,
         )
 
